@@ -2,89 +2,107 @@
 
 ---
 
-# Multi-Stack Voting Application
+# Multi-Stack Voting Application (Example Voting App)
 
-**Welcome to your DevOps practice project!** This repository hosts a multi-stack voting application composed of several services, each implemented in a different language and technology stack. The goal is to help you gain experience with containerization, orchestration, and running a distributed set of services—both individually and as part of a unified system.
+**A distributed practice app for DevOps.** People vote between two options on a web page, and a second page shows the totals live. It is made of **five services written in three languages**, and each one has to find the others over the network. This copy of the [Docker Example Voting App](https://github.com/dockersamples/example-voting-app) has a few fixes (see [What is different](#what-is-different-from-the-original)) and is the code used in the Ironhack DevOps bootcamp **Project 1**, where the five services run on three AWS servers.
 
-This application, while simple, uses multiple components commonly found in modern distributed architectures, giving you hands-on practice in connecting services, handling containers, and working with basic infrastructure automation.
+## The five services
 
-## Application Overview
+| Service | Language | What it does | Port |
+|---------|----------|--------------|------|
+| `vote` (folder `vote/`) | Python (Flask, gunicorn) | The page where people vote. Pushes every vote to Redis | 80, or `PORT` |
+| Redis | | A queue that holds the votes until the worker takes them | 6379 |
+| `worker` (folder `worker/`) | .NET 10 | Takes votes from Redis and writes them to PostgreSQL. It calls out, nobody calls it | none |
+| PostgreSQL | | The database that stores the votes for good | 5432 |
+| `result` (folder `result/`) | Node.js (Express, socket.io) | Reads PostgreSQL every second and shows the totals live | 4000, or `PORT` |
 
-The voting application includes:
+One vote travels: browser, `vote`, Redis, `worker`, PostgreSQL, `result`, browser.
 
-- **Vote (Python)**: A Python Flask-based web application where users can vote between two options.
-- **Redis (in-memory queue)**: Collects incoming votes and temporarily stores them.
-- **Worker (.NET)**: A .NET 10-based service that consumes votes from Redis and persists them into a database.
-- **Postgres (Database)**: Stores votes for long-term persistence.
-- **Result (Node.js)**: A Node.js/Express web application that displays the vote counts in real time.
+![The five services: a user reaches vote and result; vote writes to redis; the worker reads redis and writes to db; result reads db](https://raw.githubusercontent.com/dockersamples/example-voting-app/main/architecture.excalidraw.png)
 
-### Why This Setup?
+*The five services and who talks to whom (picture from the original Docker project).*
 
-The goal is to introduce you to a variety of languages, tools, and frameworks in one place. This is **not** a perfect production design. Instead, it’s intentionally diverse to help you:
+## The same app on three AWS servers (bootcamp Project 1)
 
-- Work with multiple runtimes and languages (Python, Node.js, .NET).
-- Interact with services like Redis and Postgres.
-- Containerize applications using Docker.
-- Use Docker Compose to orchestrate and manage multiple services together.
+In the bootcamp the services are grouped by what they need, not one machine per service, and every machine may talk only to the machines that need it:
 
-By dealing with this “messy” environment, you’ll build real-world problem-solving skills. After this project, you should feel more confident tackling more complex deployments and troubleshooting issues in containerized, multi-service setups.
+| Machine | Runs | Why together |
+|---------|------|--------------|
+| `web-server` (public subnet) | `vote` (port 80) and `result` (port 8080) | Two small web apps with no state, both facing the internet |
+| `worker-server` (private subnet) | the `worker` | It only calls out; it needs no open port |
+| `data-server` (private subnet) | Redis (6379) and PostgreSQL (5432) | Both keep the data, both must stay private |
+
+![Network map: internet users reach vote on port 80 and result on port 8080 on the web-server; vote uses redis on port 6379 and result uses postgres on port 5432 on the db-server; the worker-server uses redis and postgres](https://raw.githubusercontent.com/professordiogodev/devops-bootcamp-charts/main/chart-project-1-network.png)
+
+There are no containers in Project 1: each service is started by a systemd unit. Docker comes in the next block of the course, so the Docker instructions further down are for reference.
+
+## What is different from the original
+
+- Every host, port and credential is read from an environment variable, so the services can run on different machines (see the table below).
+- The worker runs on the .NET 10 SDK, `result` on Node.js and `vote` on Python 3, all available from the Ubuntu 24.04 package sources.
+- `vote` serves its static files under `/vote`, so it also works behind a reverse proxy that routes only that path.
 
 ---
 
-## How to Run Each Component
+## How to run each component (no Docker)
 
-### Running the Vote Service (Python) Locally (No Docker)
+Start the data first, then the three apps, and tell each app where its neighbours are with environment variables. The defaults (`redis`, `db`, `postgres`/`postgres`) only suit Docker Compose, where those names exist.
 
-1. Ensure you have Python 3.15 installed (the version the Docker image uses).
-2. Navigate to the `vote` directory:
-   ```bash
-   cd vote
-   pip install -r requirements.txt
-   PORT=8000 python app.py
-   ```
-   Access the vote interface at [http://localhost:8000](http://localhost:8000). The app listens on port 80 unless `PORT` is set, and on Linux ports below 1024 normally need root.
+| Variable | Read by | Default | Meaning |
+|----------|---------|---------|---------|
+| `REDIS_HOST`, `REDIS_PORT` | `vote`, `worker` (host only) | `redis`, `6379` | Where Redis is |
+| `DB_HOST`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` | `worker` | `db`, `postgres`, `postgres`, `postgres` | How the worker reaches PostgreSQL |
+| `PG_HOST`, `PG_PORT`, `PG_USER`, `PG_PASSWORD`, `PG_DATABASE` | `result` | `db`, `5432`, `postgres`, `postgres`, `postgres` | How `result` reaches PostgreSQL |
+| `PORT` | `vote`, `result` | `80`, `4000` | The port the web app listens on |
+| `OPTION_A`, `OPTION_B`, `VOTING_MODE` | `vote` (`VOTING_MODE` also the worker) | `Cats`, `Dogs`, `every-click` | The two options, and `every-click` or `one-per-voter` |
 
-### Running Redis Locally (No Docker)
+Never write a real password in a file you commit. Pass it through the environment.
 
-1. Install Redis on your system ([https://redis.io/docs/getting-started/](https://redis.io/docs/getting-started/)).
-2. Start Redis:
-   ```bash
-   redis-server
-   ```
-   Redis will be available at `localhost:6379`.
+### Redis
 
-### Running the Worker (C#/.NET) Locally (No Docker)
+Install Redis ([https://redis.io/docs/getting-started/](https://redis.io/docs/getting-started/)) and start it with `redis-server`. It listens on port 6379.
 
-1. Ensure the .NET 10 SDK is installed (the version the Docker image uses).
-2. Navigate to `worker`:
-   ```bash
-   cd worker
-   dotnet restore
-   dotnet run
-   ```
-   The worker will attempt to connect to Redis and Postgres when available.
+### PostgreSQL
 
-### Running Postgres Locally (No Docker)
+Install PostgreSQL ([https://www.postgresql.org/download/](https://www.postgresql.org/download/)) and start it. Note the user and password you set (the defaults the apps expect are `postgres`/`postgres`). It listens on port 5432.
 
-1. Install Postgres from [https://www.postgresql.org/download/](https://www.postgresql.org/download/).
-2. Start Postgres, note the username and password (default `postgres`/`postgres`):
-   ```bash
-   # On many systems, Postgres runs as a service once installed.
-   ```
-   Postgres will be available at `localhost:5432`.
+### Worker (.NET)
 
-### Running the Result Service (Node.js) Locally (No Docker)
+Install the .NET 10 SDK, then:
 
-1. Ensure Node.js 26 is installed (the version the Docker image uses).
-2. Navigate to `result`:
-   ```bash
-   cd result
-   npm install
-   node server.js
-   ```
-   Access the results interface at [http://localhost:4000](http://localhost:4000).
+```bash
+cd worker
+dotnet restore
+REDIS_HOST=localhost DB_HOST=localhost dotnet run
+```
 
-**Note:** To get the entire system working end-to-end (i.e., votes flowing through Redis, processed by the worker, stored in Postgres, and displayed by the result app), you’ll need to ensure each component is running and that connection strings or environment variables point to the correct services.
+The worker connects to Redis and PostgreSQL and waits for votes.
+
+### Vote (Python)
+
+Python 3 with `pip`:
+
+```bash
+cd vote
+pip install -r requirements.txt
+REDIS_HOST=localhost PORT=8000 python app.py
+```
+
+Open [http://localhost:8000](http://localhost:8000). On Linux, ports below 1024 (such as the default 80) normally need root.
+
+### Result (Node.js)
+
+Node.js with `npm`:
+
+```bash
+cd result
+npm install
+PG_HOST=localhost node server.js
+```
+
+Open [http://localhost:4000](http://localhost:4000).
+
+**Check the whole path:** vote on the `vote` page, and the total on the `result` page must change within a few seconds. If it does not, look at the worker's output first: it says which host it could not reach.
 
 ---
 
